@@ -145,13 +145,16 @@ def test_reminder_removal_archives_history_and_can_cancel_unsent_queue(client):
         row=conn.execute(select(outbox).where(outbox.c.id==reminder['id'])).mappings().one()
         assert row['archived_at'] and row['status']=='cancelled'
 
-def test_reminder_currently_sending_cannot_be_removed(client):
+def test_reminder_currently_sending_can_be_hidden_without_claiming_cancellation(client):
     _,preview=current_preview(client)
     with write(client.app.state.engine) as conn:
         conn.execute(outbox.update().where(outbox.c.id==preview['id']).values(status='sending'))
     result=client.delete('/api/reminders/'+preview['id'])
-    assert result.status_code==409
-    assert client.get('/api/reminders').json()[0]['status']=='sending'
+    assert result.status_code==200
+    assert client.get('/api/reminders').json()==[]
+    with client.app.state.engine.connect() as conn:
+        row=conn.execute(select(outbox).where(outbox.c.id==preview['id'])).mappings().one()
+        assert row['status']=='sending' and row['archived_at']
 
 def test_queued_payment_change_invalidates_then_regenerates_current_balance(client):
     d,preview=current_preview(client)

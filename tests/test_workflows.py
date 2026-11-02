@@ -260,6 +260,29 @@ def test_webhook_signature_and_verified_matching_amount(client,debt,monkeypatch)
     assert asyncio.run(process_webhooks(client.app))['processed']==1
     assert client.get('/api/debts/'+debt['id']).json()['balance_minor']==30000
 
+def test_abandoned_paystack_checkout_clears_pending_review(client,debt,monkeypatch):
+    mid=client.get('/api/me').json()['id'];pid=uid();reference='sika-test-abandoned-0001'
+    with write(client.app.state.engine) as conn:
+        conn.execute(payments.insert().values(id=pid,merchant_id=mid,debt_id=debt['id'],reference=reference,
+            amount_minor=20000,applied_minor=0,unallocated_minor=0,source='paystack_test',
+            status='pending',created_at='2026-11-02'))
+    verified={'status':'abandoned','reference':reference,'amount':20000,'currency':'GHS','domain':'test',
+        'metadata':{'merchant_id':mid,'debt_id':debt['id']}}
+    class FakeClient:
+        def __init__(self,**kw):pass
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        async def get(self,url,headers):
+            return httpx.Response(200,request=httpx.Request('GET',url),json={'status':True,'data':verified})
+    import app.main as main
+    monkeypatch.setattr(main.httpx,'AsyncClient',FakeClient)
+    result=client.post('/api/payment-recovery/debt/'+pid+'/verify')
+    assert result.json()=={'status':'abandoned','balance_unchanged':True,'terminal':True}
+    assert client.get('/api/payment-recovery').json()==[]
+    with client.app.state.engine.connect() as conn:
+        assert conn.scalar(select(payments.c.status).where(payments.c.id==pid))=='abandoned'
+    assert client.get('/api/debts/'+debt['id']).json()['balance_minor']==50000
+
 def test_live_keys_are_blocked(tmp_path):
     from app.main import create_app
     with pytest.raises(RuntimeError,match='TEST keys only'):

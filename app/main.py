@@ -531,9 +531,11 @@ def create_app(database_url=None, overrides=None):
         with write(engine) as conn:
             p=conn.execute(select(payments).where(payments.c.reference==reference)).mappings().first()
             is_savings=False
+            payment_table=payments
             if not p:
                 p=conn.execute(select(susu_payments).where(susu_payments.c.reference==reference)).mappings().first()
                 is_savings=True
+                payment_table=susu_payments
             if not p:raise HTTPException(404,'Unknown payment reference.')
             if p['source'] not in ('paystack_test','paystack_live'):raise HTTPException(409,'Incorrect payment source.')
             metadata=verified.get('metadata') or {}
@@ -549,7 +551,13 @@ def create_app(database_url=None, overrides=None):
                 or verified.get('currency')!='GHS' or verified.get('domain')!=expected_domain
                 or not target_matches):
                 raise HTTPException(409,'Provider transaction does not match the expected payment.')
-            if verified.get('status')!='success':return {'status':verified.get('status','pending'),'balance_unchanged':True}
+            provider_status=str(verified.get('status') or 'pending').lower()
+            if provider_status!='success':
+                terminal=provider_status in ('abandoned','failed')
+                if terminal:
+                    conn.execute(payment_table.update().where(payment_table.c.id==p['id']).values(status=provider_status))
+                    log(conn,p['merchant_id'],'payment.'+provider_status,p['id'],'Provider verification result')
+                return {'status':provider_status,'balance_unchanged':True,'terminal':terminal}
             if is_savings:return savings.confirm_contribution(conn,reference)
             note=('Paystack server-verified LIVE payment.' if expected_domain=='live'
                 else 'Paystack server-verified TEST payment. No real money moved.')
@@ -754,8 +762,6 @@ def create_app(database_url=None, overrides=None):
                 outbox.c.merchant_id==m['id'],outbox.c.archived_at.is_(None))
                 .with_for_update()).mappings().first()
             if not row:raise HTTPException(404,'Reminder not found.')
-            if row['status']=='sending':
-                raise HTTPException(409,'This reminder is currently sending and cannot be removed yet.')
             values={'archived_at':now()}
             if row['status']=='queued':values['status']='cancelled'
             conn.execute(outbox.update().where(outbox.c.id==rid).values(**values))

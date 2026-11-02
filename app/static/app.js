@@ -483,7 +483,7 @@ async function renderPage() {
         (b.onclick = async () => {
           if (
             !confirm(
-              "Remove this reminder from the list? Delivery history will be kept, and a message that is currently sending cannot be removed.",
+              "Remove this reminder from the list? Delivery history will be kept. If sending has already started, removal will not stop the SMS.",
             )
           )
             return;
@@ -566,8 +566,10 @@ async function renderPage() {
             await refresh();
             await renderPage();
             toast(
-              r.balance_unchanged
-                ? "Payment status: " + r.status.replaceAll("_", " ")
+              r.terminal
+                ? "Payment " + r.status.replaceAll("_", " ") + ". It was removed from review."
+                : r.balance_unchanged
+                  ? "Payment status: " + r.status.replaceAll("_", " ")
                 : "Payment confirmed and balance updated.",
             );
           } catch (e) {
@@ -1192,8 +1194,10 @@ async function paymentPage(token) {
         {},
       );
       toast(
-        r.balance_unchanged
-          ? "Payment is not yet successful. Check again shortly."
+        r.terminal
+          ? "Payment " + r.status.replaceAll("_", " ") + ". Start a new checkout to try again."
+          : r.balance_unchanged
+            ? "Payment is not yet successful. Check again shortly."
           : "Payment confirmed.",
       );
       await paymentPage(token);
@@ -1278,8 +1282,10 @@ async function contributionPage(token) {
         {},
       );
       toast(
-        r.balance_unchanged
-          ? "Contribution is still pending."
+        r.terminal
+          ? "Contribution " + r.status.replaceAll("_", " ") + ". Start a new checkout to try again."
+          : r.balance_unchanged
+            ? "Contribution is still pending."
           : "Contribution confirmed.",
       );
       await contributionPage(token);

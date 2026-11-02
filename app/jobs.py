@@ -71,7 +71,7 @@ async def process_webhooks(app, limit=10):
         error=None
         try:
             result=await app.state.verify_paystack(job['reference'])
-            state='retry' if result.get('balance_unchanged') else 'processed'
+            state=('processed' if result.get('terminal') else 'retry') if result.get('balance_unchanged') else 'processed'
             if state=='retry':error='Provider transaction is not yet successful.'
         except HTTPException as exc:
             state='retry' if exc.status_code >= 500 else 'needs_review'
