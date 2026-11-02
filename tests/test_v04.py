@@ -156,8 +156,10 @@ def test_contact_change_rotates_all_links_pauses_and_retains_dispute(client,debt
     h=client.get('/api/customers/'+debt['customer_id']+'/contact-history').json()
     assert json.loads(h[0]['payload'])['before']['phone']==debt['phone']
 
-def test_consent_requires_evidence_current_phone_and_no_contact_collision(client,debt):
-    assert consent(client,debt,evidence='').status_code==422
+def test_consent_note_is_optional_but_phone_checks_remain(client,debt):
+    assert consent(client,debt,evidence='').status_code==200
+    history=client.get('/api/customers/'+debt['customer_id']+'/contact-history').json()
+    assert json.loads(history[0]['payload'])['after']['evidence']=='No note provided'
     assert consent(client,debt,expected_phone='0248880000').status_code==409
     client.post('/api/debts',json={'name':'Other Customer','phone':'0248880000','amount':'25','due_date':'2026-11-07'})
     assert consent(client,debt,phone='0248880000').status_code==409
@@ -185,6 +187,12 @@ def test_collector_records_payments_with_actor_attribution(client,debt,collector
     event=next(e for e in events if e['action']=='payment.confirmed')
     assert event['actor_name']=='Collector Ama' and event['actor_role']=='collector'
     assert all('password_hash' not in x for x in client.get('/api/team').json())
+
+def test_collector_can_remove_an_unsent_reminder(client,debt,collector):
+    worker,_=collector
+    reminder=client.post('/api/debts/'+debt['id']+'/reminders/preview').json()
+    assert worker.delete('/api/reminders/'+reminder['reminder_id']).status_code==200
+    assert worker.get('/api/reminders').json()==[]
 
 @pytest.mark.parametrize('method,path',[
     ('GET','/api/team'),('GET','/api/branding'),('GET','/api/audit'),('GET','/api/backup-info'),

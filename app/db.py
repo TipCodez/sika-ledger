@@ -78,6 +78,7 @@ outbox = Table('outbox', meta,
     Column('debt_id', ForeignKey('debts.id'), nullable=False),
     Column('day_key', String, nullable=False), Column('body', Text, nullable=False),
     Column('status', String, nullable=False), Column('created_at', String, nullable=False),
+    Column('archived_at', String),
     UniqueConstraint('debt_id', 'day_key'))
 audit = Table('audit', meta,
     Column('id', String, primary_key=True),
@@ -283,13 +284,16 @@ def make_engine(url):
         if engine.dialect.name=='sqlite':conn.exec_driver_sql('BEGIN IMMEDIATE')
         else:conn.begin()
         existing={name:{c['name'] for c in inspect(conn).get_columns(name)}
-            for name in ('debts','susu_links')}
+            for name in ('debts','susu_links','outbox')}
         if 'public_token_expires_at' not in existing['debts']:
             suffix='' if engine.dialect.name=='sqlite' else ' IF NOT EXISTS'
             conn.exec_driver_sql(f'ALTER TABLE debts ADD COLUMN{suffix} public_token_expires_at VARCHAR')
         if 'expires_at' not in existing['susu_links']:
             suffix='' if engine.dialect.name=='sqlite' else ' IF NOT EXISTS'
             conn.exec_driver_sql(f'ALTER TABLE susu_links ADD COLUMN{suffix} expires_at VARCHAR')
+        if 'archived_at' not in existing['outbox']:
+            suffix='' if engine.dialect.name=='sqlite' else ' IF NOT EXISTS'
+            conn.exec_driver_sql(f'ALTER TABLE outbox ADD COLUMN{suffix} archived_at VARCHAR')
         expiry=new_link_expiry()
         conn.execute(debts.update().where(debts.c.public_token_expires_at.is_(None))
             .values(public_token_expires_at=expiry))

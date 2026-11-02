@@ -632,6 +632,7 @@ def create_app(database_url=None, overrides=None):
                 or d['do_not_contact'] or d['plan_review_required'] or link_expired(d['link_expires_at'])):continue
             day=current_day.isoformat()
             existing=conn.execute(select(outbox).where(outbox.c.debt_id==d['id'],outbox.c.day_key==day)).mappings().first()
+            if existing and existing['archived_at']:continue
             if existing and existing['status'] not in ('stale','cancelled'):continue
             business=conn.scalar(select(merchants.c.name).where(merchants.c.id==merchant))
             from .jobs import reminder_body
@@ -662,9 +663,9 @@ def create_app(database_url=None, overrides=None):
             day=today().isoformat()
             existing=conn.execute(select(outbox).where(
                 outbox.c.debt_id==did,outbox.c.day_key==day).with_for_update()).mappings().first()
-            if existing and existing['status']=='preview':
+            if existing and existing['status']=='preview' and not existing['archived_at']:
                 return {'created':False,'duplicate':True,'reminder_id':existing['id']}
-            reusable=('stale','cancelled','dry_run_complete','sandbox_accepted')
+            reusable=('preview','stale','cancelled','dry_run_complete','sandbox_accepted')
             if existing and existing['status'] not in reusable:
                 raise HTTPException(409,'A reminder was already sent or attempted for this debt today.')
             business=conn.scalar(select(merchants.c.name).where(merchants.c.id==m['id']))
@@ -673,7 +674,7 @@ def create_app(database_url=None, overrides=None):
             if existing:
                 rid=existing['id']
                 conn.execute(outbox.update().where(outbox.c.id==rid).values(
-                    body=body,status='preview',created_at=now()))
+                    body=body,status='preview',created_at=now(),archived_at=None))
             else:
                 rid=uid()
                 conn.execute(outbox.insert().values(id=rid,merchant_id=m['id'],debt_id=did,
@@ -685,7 +686,8 @@ def create_app(database_url=None, overrides=None):
     def reminders(m=Depends(current)):
         with engine.connect() as conn:
             rows=[]
-            for r in conn.execute(select(outbox).where(outbox.c.merchant_id==m['id']).order_by(outbox.c.created_at.desc())).mappings():
+            for r in conn.execute(select(outbox).where(outbox.c.merchant_id==m['id'],
+                outbox.c.archived_at.is_(None)).order_by(outbox.c.created_at.desc())).mappings():
                 item=dict(r)
                 item['attempts']=[dict(a) for a in conn.execute(select(sms_attempts).where(
                     sms_attempts.c.outbox_id==r['id']).order_by(sms_attempts.c.started_at.desc())).mappings()]
@@ -730,7 +732,7 @@ def create_app(database_url=None, overrides=None):
     def queue_reminder(rid:str,m=Depends(current)):
         with write(engine) as conn:
             row=conn.execute(select(outbox).where(outbox.c.id==rid,
-                outbox.c.merchant_id==m['id']).with_for_update()).mappings().first()
+                outbox.c.merchant_id==m['id'],outbox.c.archived_at.is_(None)).with_for_update()).mappings().first()
             if not row:raise HTTPException(404,'Reminder not found.')
             if row['status']=='queued':return {'queued':True,'duplicate':True}
             if row['status']!='preview':raise HTTPException(409,'Only a fresh preview can be queued. Unknown outcomes cannot be automatically resent.')
@@ -744,6 +746,21 @@ def create_app(database_url=None, overrides=None):
             conn.execute(outbox.update().where(outbox.c.id==rid).values(status='queued'))
             log(conn,m['id'],'sms.queued',rid,settings['sms_mode'])
         return {'queued':True,'mode':settings['sms_mode'],'real_messages_sent':0}
+
+    @app.delete('/api/reminders/{rid}')
+    def archive_reminder(rid:str,m=Depends(current)):
+        with write(engine) as conn:
+            row=conn.execute(select(outbox).where(outbox.c.id==rid,
+                outbox.c.merchant_id==m['id'],outbox.c.archived_at.is_(None))
+                .with_for_update()).mappings().first()
+            if not row:raise HTTPException(404,'Reminder not found.')
+            if row['status']=='sending':
+                raise HTTPException(409,'This reminder is currently sending and cannot be removed yet.')
+            values={'archived_at':now()}
+            if row['status']=='queued':values['status']='cancelled'
+            conn.execute(outbox.update().where(outbox.c.id==rid).values(**values))
+            log(conn,m['id'],'sms.reminder_removed',rid,row['status'])
+        return {'removed':True}
 
     @app.get('/api/audit')
     def audit_list(m=Depends(current)):

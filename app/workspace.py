@@ -110,7 +110,6 @@ def register_workspace(app,engine,current,all_debts):
     @app.post('/api/customers/{cid}/contact')
     def change_contact(cid:str,data:Contact,m=Depends(current)):
         number=phone(data.phone)
-        if data.sms_consent and len(data.evidence)<5:raise HTTPException(422,'Record how the customer verified this number and granted SMS permission.')
         with write(engine) as conn:
             own_customer(conn,m['id'],cid)
             ds=list(conn.execute(select(debts).where(debts.c.customer_id==cid).order_by(debts.c.id).with_for_update()).mappings())
@@ -120,7 +119,8 @@ def register_workspace(app,engine,current,all_debts):
             if clash:raise HTTPException(409,'This number already belongs to another customer. Records were not merged.')
             before=preference(conn,c);changed=number!=c['phone']
             conn.execute(customers.update().where(customers.c.id==cid).values(phone=number,do_not_contact=int(not data.sms_consent)))
-            values=dict(sms_consent=int(data.sms_consent),verified_phone=number,evidence=data.evidence,updated_at=now())
+            values=dict(sms_consent=int(data.sms_consent),verified_phone=number,
+                evidence=data.evidence or 'No note provided',updated_at=now())
             exists=conn.scalar(select(contact_preferences.c.customer_id).where(contact_preferences.c.customer_id==cid))
             if exists:conn.execute(contact_preferences.update().where(contact_preferences.c.customer_id==cid).values(**values))
             else:conn.execute(contact_preferences.insert().values(customer_id=cid,**values))

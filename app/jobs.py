@@ -146,7 +146,7 @@ async def process_sms(app,limit=10):
                     status='unknown',error='Worker interrupted. Review provider history; do not automatically resend.',finished_at=now()))
                 conn.execute(outbox.update().where(outbox.c.id==attempt['outbox_id'],
                     outbox.c.status=='sending').values(status='unknown'))
-            row=conn.execute(select(outbox).where(outbox.c.status=='queued')
+            row=conn.execute(select(outbox).where(outbox.c.status=='queued',outbox.c.archived_at.is_(None))
                 .order_by(outbox.c.created_at).with_for_update(skip_locked=True).limit(1)).mappings().first()
             if not row:break
             job=dict(row)
@@ -193,7 +193,7 @@ async def run_once(app):
                 created+=app.state.make_previews(conn,mid)
             if app.state.settings['automatic_reminders']:
                 conn.execute(outbox.update().where(outbox.c.status=='preview',
-                    outbox.c.day_key==today().isoformat()).values(status='queued'))
+                    outbox.c.day_key==today().isoformat(),outbox.c.archived_at.is_(None)).values(status='queued'))
     # Isolate the bounded network submission/transaction from FastAPI's event
     # loop; synchronous DB lock waits elsewhere must not stall the HTTP client.
     sms=await asyncio.to_thread(lambda: asyncio.run(process_sms(app)))

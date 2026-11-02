@@ -41,6 +41,8 @@ def authorize(request,person):
             r'/api/debts/[^/]+/plans')
     else:
         patterns=(r'/api/debts',r'/api/debts/[^/]+/payments',r'/api/susu/[^/]+/entries',
-            r'/api/reminders/preview',r'/api/reminders/[^/]+/queue') if request.method=='POST' else ()
+            r'/api/reminders/preview',r'/api/reminders/[^/]+/queue',
+            r'/api/debts/[^/]+/reminders/preview') if request.method=='POST' else (
+            (r'/api/reminders/[^/]+',) if request.method=='DELETE' else ())
     if not any(re.fullmatch(p,path) for p in patterns):
         raise HTTPException(403,'Owner permission is required for this action.')

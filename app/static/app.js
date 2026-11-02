@@ -435,7 +435,7 @@ async function renderPage() {
         "Prepare and send reminders around repayment dates.",
         '<button class="btn" id="preview-reminders">Prepare today’s previews</button>',
       ) +
-      `<p class="small subtle page-note">Messages are prepared only for customers who have granted SMS permission.</p><section class="panel">${rows.length ? rows.map((r) => `<article class="record-card"><div class="record-meta"><span>${fmtdate(r.created_at)}</span>${badge(r.status)}</div><p>${esc(r.body)}</p><span class="small subtle">${r.status === "stale" ? "Customer details changed. Prepare a new preview." : config.sms_mode === "arkesel_live" ? "Delivery updates appear here." : "Ready to review"}</span>${r.status === "preview" ? `<div class="section-gap"><button class="btn secondary tiny" data-queue-reminder="${r.id}">${config.sms_mode === "arkesel_live" ? "Send SMS" : "Save reminder"}</button></div>` : r.status === "cancelled" ? '<div class="section-gap"><button class="btn secondary tiny" data-prepare-again>Prepare again</button></div>' : ""}${smsAttemptSummary(r.attempts, r.status)}</article>`).join("") : '<div class="empty"><h3>No reminders prepared yet</h3><p>Prepare today’s reminders to see eligible messages.</p></div>'}</section>`;
+      `<p class="small subtle page-note">Messages are prepared only for customers who have granted SMS permission.</p><section class="panel">${rows.length ? rows.map((r) => `<article class="record-card"><div class="record-meta"><span>${fmtdate(r.created_at)}</span>${badge(r.status)}</div><p>${esc(r.body)}</p><span class="small subtle">${r.status === "stale" ? "Customer details changed. Prepare a new preview." : config.sms_mode === "arkesel_live" ? "Delivery updates appear here." : "Ready to review"}</span>${r.status === "preview" ? `<div class="section-gap"><button class="btn secondary tiny" data-queue-reminder="${r.id}">${config.sms_mode === "arkesel_live" ? "Send SMS" : "Save reminder"}</button></div>` : r.status === "cancelled" ? '<div class="section-gap"><button class="btn secondary tiny" data-prepare-again>Prepare again</button></div>' : ""}${smsAttemptSummary(r.attempts, r.status)}<div class="section-gap"><button class="text-btn" data-remove-reminder="${r.id}">Remove reminder</button></div></article>`).join("") : '<div class="empty"><h3>No reminders prepared yet</h3><p>Prepare today’s reminders to see eligible messages.</p></div>'}</section>`;
     $$("[data-queue-reminder]").forEach(
       (b) =>
         (b.onclick = async () => {
@@ -472,6 +472,26 @@ async function renderPage() {
                 ? 'Reminder prepared. Review it, then send the SMS.'
                 : 'Reminder could not be prepared. Check SMS permission and debt status.',
             );
+          } catch (e) {
+            toast(e.message);
+            b.disabled = false;
+          }
+        }),
+    );
+    $$('[data-remove-reminder]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          if (
+            !confirm(
+              "Remove this reminder from the list? Delivery history will be kept, and a message that is currently sending cannot be removed.",
+            )
+          )
+            return;
+          b.disabled = true;
+          try {
+            await api('/reminders/' + b.dataset.removeReminder, 'DELETE');
+            await renderPage();
+            toast('Reminder removed from the list.');
           } catch (e) {
             toast(e.message);
             b.disabled = false;
@@ -723,7 +743,7 @@ function newDebt(prefill = {}) {
   const savedCustomer = prefill.saved_customer ? " readonly" : "";
   const permissionFields = prefill.sms_consent
     ? '<div class="small subtle page-note">SMS permission is already recorded for this customer number.</div>'
-    : `<label class="check section-gap"><input type="checkbox" name="sms_permission" value="yes"><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field" id="debt-permission-evidence" hidden><label for="debt-evidence">How was permission confirmed?</label><textarea id="debt-evidence" name="permission_evidence" minlength="5" maxlength="500" placeholder="For example: Customer confirmed by phone on 2 November 2026."></textarea></div>`;
+    : `<label class="check section-gap"><input type="checkbox" name="sms_permission" value="yes"><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field" id="debt-permission-evidence" hidden><label for="debt-evidence">Permission note (optional)</label><textarea id="debt-evidence" name="permission_evidence" maxlength="500" placeholder="For example: Customer confirmed by phone."></textarea></div>`;
   openModal(
     "Record a credit sale",
     `<p class="subtle small">${prefill.saved_customer ? "Add a separate credit sale to this customer’s account." : "Enter the original sale amount. Any initial payment is recorded separately in the ledger."}</p><form id="debt-form"><div class="split">${field("Customer name", "name", "text", prefill.name || "", `required maxlength="100"${savedCustomer}`)}${field("Ghana phone number", "phone", "tel", prefill.phone || "", `required placeholder="0241234567"${savedCustomer}`)}</div><div class="split">${field("Original amount (GHS)", "amount", "number", prefill.amount || "", 'required min="0.01" max="1000000" step="0.01"')}${field("Already paid (GHS)", "initial_paid", "number", prefill.initial_paid || "0", 'required min="0" max="1000000" step="0.01"')}</div>${field("Repayment due date", "due_date", "date", prefill.due_date || due, "required")}${field("What was sold?", "description", "text", prefill.description || "", 'maxlength="300" placeholder="e.g. Four bags of rice"')}${permissionFields}<div class="form-error" role="alert"></div><div class="modal-footer"><button class="btn" type="submit">Save debt record</button></div></form>`,
@@ -732,9 +752,7 @@ function newDebt(prefill = {}) {
   if (permissionToggle)
     permissionToggle.onchange = () => {
       const evidence = $("#debt-permission-evidence", mc);
-      const input = $("#debt-evidence", mc);
       evidence.hidden = !permissionToggle.checked;
-      input.required = permissionToggle.checked;
     };
   bindForm("#debt-form", async (data) => {
     const permission = data.sms_permission === "yes";
@@ -771,7 +789,7 @@ function prepareReminder(d) {
   if (d.sms_consent) return createPreview();
   openModal(
     "Confirm SMS permission",
-    `<p class="small subtle">Before the first SMS, confirm that ${esc(d.name)} agreed to receive reminders on <strong>${esc(d.phone)}</strong>.</p><form id="first-sms-permission"><label class="check section-gap"><input type="checkbox" name="confirmed" value="yes" required><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field"><label for="first-sms-evidence">How was permission confirmed?</label><textarea id="first-sms-evidence" name="evidence" required minlength="5" maxlength="500" placeholder="For example: Customer confirmed by phone on 2 November 2026."></textarea></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Save permission and prepare reminder</button></form>`,
+    `<p class="small subtle">Before the first SMS, confirm that ${esc(d.name)} agreed to receive reminders on <strong>${esc(d.phone)}</strong>.</p><form id="first-sms-permission"><label class="check section-gap"><input type="checkbox" name="confirmed" value="yes" required><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field"><label for="first-sms-evidence">Permission note (optional)</label><textarea id="first-sms-evidence" name="evidence" maxlength="500" placeholder="For example: Customer confirmed by phone."></textarea></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Save permission and prepare reminder</button></form>`,
   );
   bindForm("#first-sms-permission", async (data) => {
     await api("/customers/" + d.customer_id + "/contact", "POST", {
@@ -1368,7 +1386,7 @@ async function showCustomer(cid) {
 function contactDialog(c) {
   openModal(
     "Review contact & SMS permission",
-    `<div class="info warning">Changing the number replaces private debt/savings links and pauses every debt for this customer. Existing disputes stay open. Grant permission only after verifying the number with the customer.</div><form id="contact-form">${field("Verified Ghana phone number", "phone", "tel", c.phone, "required")}<div class="field"><label for="contact-consent">SMS permission</label><select name="sms_consent" id="contact-consent"><option value="false">Not granted / revoke permission</option><option value="true">Customer explicitly granted permission for this number</option></select></div><div class="field"><label for="contact-evidence">Verification and permission evidence</label><textarea name="evidence" id="contact-evidence" maxlength="500" placeholder="How and when did you verify the number and obtain permission?"></textarea></div><div class="field"><label for="contact-reason">Reason for this review</label><textarea name="reason" id="contact-reason" required minlength="5" maxlength="500"></textarea></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Save contact review</button></form>`,
+    `<div class="info warning">Changing the number replaces private debt/savings links and pauses every debt for this customer. Existing disputes stay open. Grant permission only after verifying the number with the customer.</div><form id="contact-form">${field("Verified Ghana phone number", "phone", "tel", c.phone, "required")}<div class="field"><label for="contact-consent">SMS permission</label><select name="sms_consent" id="contact-consent"><option value="false">Not granted / revoke permission</option><option value="true">Customer explicitly granted permission for this number</option></select></div><div class="field"><label for="contact-evidence">Permission note (optional)</label><textarea name="evidence" id="contact-evidence" maxlength="500" placeholder="Add a note if needed."></textarea></div><div class="field"><label for="contact-reason">Reason for this review</label><textarea name="reason" id="contact-reason" required minlength="5" maxlength="500"></textarea></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Save contact review</button></form>`,
   );
   $("#contact-consent").value = c.sms_consent ? "true" : "false";
   bindForm("#contact-form", async (data) => {
