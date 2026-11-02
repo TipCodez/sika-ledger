@@ -721,16 +721,67 @@ function correctionDialog(d) {
 function newDebt(prefill = {}) {
   const due = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
   const savedCustomer = prefill.saved_customer ? " readonly" : "";
+  const permissionFields = prefill.sms_consent
+    ? '<div class="small subtle page-note">SMS permission is already recorded for this customer number.</div>'
+    : `<label class="check section-gap"><input type="checkbox" name="sms_permission" value="yes"><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field" id="debt-permission-evidence" hidden><label for="debt-evidence">How was permission confirmed?</label><textarea id="debt-evidence" name="permission_evidence" minlength="5" maxlength="500" placeholder="For example: Customer confirmed by phone on 2 November 2026."></textarea></div>`;
   openModal(
     "Record a credit sale",
-    `<p class="subtle small">${prefill.saved_customer ? "Add a separate credit sale to this customer’s account." : "Enter the original sale amount. Any initial payment is recorded separately in the ledger."}</p><form id="debt-form"><div class="split">${field("Customer name", "name", "text", prefill.name || "", `required maxlength="100"${savedCustomer}`)}${field("Ghana phone number", "phone", "tel", prefill.phone || "", `required placeholder="0241234567"${savedCustomer}`)}</div><div class="split">${field("Original amount (GHS)", "amount", "number", prefill.amount || "", 'required min="0.01" max="1000000" step="0.01"')}${field("Already paid (GHS)", "initial_paid", "number", prefill.initial_paid || "0", 'required min="0" max="1000000" step="0.01"')}</div>${field("Repayment due date", "due_date", "date", prefill.due_date || due, "required")}${field("What was sold?", "description", "text", prefill.description || "", 'maxlength="300" placeholder="e.g. Four bags of rice"')}<div class="form-error" role="alert"></div><div class="modal-footer"><button class="btn" type="submit">Save debt record</button></div></form>`,
+    `<p class="subtle small">${prefill.saved_customer ? "Add a separate credit sale to this customer’s account." : "Enter the original sale amount. Any initial payment is recorded separately in the ledger."}</p><form id="debt-form"><div class="split">${field("Customer name", "name", "text", prefill.name || "", `required maxlength="100"${savedCustomer}`)}${field("Ghana phone number", "phone", "tel", prefill.phone || "", `required placeholder="0241234567"${savedCustomer}`)}</div><div class="split">${field("Original amount (GHS)", "amount", "number", prefill.amount || "", 'required min="0.01" max="1000000" step="0.01"')}${field("Already paid (GHS)", "initial_paid", "number", prefill.initial_paid || "0", 'required min="0" max="1000000" step="0.01"')}</div>${field("Repayment due date", "due_date", "date", prefill.due_date || due, "required")}${field("What was sold?", "description", "text", prefill.description || "", 'maxlength="300" placeholder="e.g. Four bags of rice"')}${permissionFields}<div class="form-error" role="alert"></div><div class="modal-footer"><button class="btn" type="submit">Save debt record</button></div></form>`,
   );
+  const permissionToggle = $('[name="sms_permission"]', mc);
+  if (permissionToggle)
+    permissionToggle.onchange = () => {
+      const evidence = $("#debt-permission-evidence", mc);
+      const input = $("#debt-evidence", mc);
+      evidence.hidden = !permissionToggle.checked;
+      input.required = permissionToggle.checked;
+    };
   bindForm("#debt-form", async (data) => {
-    await api("/debts", "POST", data);
+    const permission = data.sms_permission === "yes";
+    const evidence = (data.permission_evidence || "").trim();
+    delete data.sms_permission;
+    delete data.permission_evidence;
+    const debt = await api("/debts", "POST", data);
+    if (permission)
+      await api("/customers/" + debt.customer_id + "/contact", "POST", {
+        expected_phone: debt.phone,
+        phone: debt.phone,
+        sms_consent: true,
+        evidence,
+        reason: "Permission recorded while creating the debt",
+      });
     modal.close();
     await refresh();
     shell();
-    toast("Debt recorded with a traceable opening balance.");
+    toast(
+      permission
+        ? "Debt recorded and SMS permission saved."
+        : "Debt recorded with a traceable opening balance.",
+    );
+  });
+}
+function prepareReminder(d) {
+  const createPreview = async () => {
+    await api("/debts/" + d.id + "/reminders/preview", "POST", {});
+    modal.close();
+    page = "reminders";
+    await renderPage();
+    toast("Reminder prepared. Review it, then send the SMS.");
+  };
+  if (d.sms_consent) return createPreview();
+  openModal(
+    "Confirm SMS permission",
+    `<p class="small subtle">Before the first SMS, confirm that ${esc(d.name)} agreed to receive reminders on <strong>${esc(d.phone)}</strong>.</p><form id="first-sms-permission"><label class="check section-gap"><input type="checkbox" name="confirmed" value="yes" required><span>The customer confirmed this number and agreed to receive SMS reminders.</span></label><div class="field"><label for="first-sms-evidence">How was permission confirmed?</label><textarea id="first-sms-evidence" name="evidence" required minlength="5" maxlength="500" placeholder="For example: Customer confirmed by phone on 2 November 2026."></textarea></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Save permission and prepare reminder</button></form>`,
+  );
+  bindForm("#first-sms-permission", async (data) => {
+    await api("/customers/" + d.customer_id + "/contact", "POST", {
+      expected_phone: d.phone,
+      phone: d.phone,
+      sms_consent: true,
+      evidence: data.evidence,
+      reason: "Permission recorded before the first manual SMS",
+    });
+    await createPreview();
   });
 }
 async function showDebt(id) {
@@ -766,11 +817,7 @@ async function showDebt(id) {
       $("#prepare-manual-reminder").onclick = async (event) => {
         event.target.disabled = true;
         try {
-          await api("/debts/" + id + "/reminders/preview", "POST", {});
-          modal.close();
-          page = "reminders";
-          await renderPage();
-          toast("Reminder prepared. Review it, then send the SMS.");
+          await prepareReminder(d);
         } catch (e) {
           toast(e.message);
           event.target.disabled = false;
@@ -1310,7 +1357,12 @@ async function showCustomer(cid) {
   if ($("#review-contact"))
     $("#review-contact").onclick = () => contactDialog(c);
   $("#add-customer-debt").onclick = () =>
-    newDebt({ name: c.name, phone: c.phone, saved_customer: true });
+    newDebt({
+      name: c.name,
+      phone: c.phone,
+      saved_customer: true,
+      sms_consent: c.sms_consent,
+    });
   wireTable();
 }
 function contactDialog(c) {
