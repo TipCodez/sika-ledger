@@ -37,8 +37,8 @@ def eligible(debt):
         and not debt.get('plan_review_required',False) and not any(debt[k] for k in
             ('paused','disputed','do_not_contact')))
 
-def cancellation_reason(settings,debt,day_key):
-    if day_key!=today().isoformat():return 'This reminder was prepared for a different day. Prepare it again.'
+def cancellation_reason(settings,debt,day_key,scheduled_for=None):
+    if not scheduled_for and day_key!=today().isoformat():return 'This reminder was prepared for a different day. Prepare it again.'
     if debt['balance_minor']<=0:return 'The debt no longer has an outstanding balance.'
     if link_expired(debt.get('link_expires_at')):return 'The customer payment link has expired. Renew it before sending.'
     if debt.get('plan_review_required',False):return 'The repayment plan needs review before a reminder can be sent.'
@@ -146,8 +146,11 @@ async def process_sms(app,limit=10):
                     status='unknown',error='Worker interrupted. Review provider history; do not automatically resend.',finished_at=now()))
                 conn.execute(outbox.update().where(outbox.c.id==attempt['outbox_id'],
                     outbox.c.status=='sending').values(status='unknown'))
-            row=conn.execute(select(outbox).where(outbox.c.status=='queued',outbox.c.archived_at.is_(None))
-                .order_by(outbox.c.created_at).with_for_update(skip_locked=True).limit(1)).mappings().first()
+            stamp=now()
+            row=conn.execute(select(outbox).where(outbox.c.status=='queued',outbox.c.archived_at.is_(None),
+                or_(outbox.c.scheduled_for.is_(None),outbox.c.scheduled_for <= stamp))
+                .order_by(outbox.c.scheduled_for,outbox.c.created_at)
+                .with_for_update(skip_locked=True).limit(1)).mappings().first()
             if not row:break
             job=dict(row)
             aid=uid()
@@ -160,7 +163,7 @@ async def process_sms(app,limit=10):
             d=owned_debt(conn,job['merchant_id'],job['debt_id'],lock=True)
             conn.execute(select(customers).where(customers.c.id==d['customer_id']).with_for_update()).first()
             d=debt_view(conn,d)
-            reason=cancellation_reason(settings,d,job['day_key'])
+            reason=cancellation_reason(settings,d,job['day_key'],job.get('scheduled_for'))
             if reason:
                 result={'status':'cancelled','error':reason}
             else:
@@ -193,7 +196,8 @@ async def run_once(app):
                 created+=app.state.make_previews(conn,mid)
             if app.state.settings['automatic_reminders']:
                 conn.execute(outbox.update().where(outbox.c.status=='preview',
-                    outbox.c.day_key==today().isoformat(),outbox.c.archived_at.is_(None)).values(status='queued'))
+                    outbox.c.day_key==today().isoformat(),outbox.c.archived_at.is_(None))
+                    .values(status='queued',scheduled_for=now()))
     # Isolate the bounded network submission/transaction from FastAPI's event
     # loop; synchronous DB lock waits elsewhere must not stall the HTTP client.
     sms=await asyncio.to_thread(lambda: asyncio.run(process_sms(app)))

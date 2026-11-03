@@ -142,6 +142,31 @@ function openModal(title, body) {
   if (!modal.open) modal.showModal();
   $("[data-close]", mc).onclick = () => modal.close();
 }
+function ghanaDateTimeValue(date) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+}
+function defaultReminderTime() {
+  const value = new Date(Date.now() + 60 * 60 * 1000);
+  value.setUTCMinutes(Math.ceil(value.getUTCMinutes() / 5) * 5, 0, 0);
+  if (value.getUTCHours() >= 18) {
+    value.setUTCDate(value.getUTCDate() + 1);
+    value.setUTCHours(9, 0, 0, 0);
+  } else if (value.getUTCHours() < 9) {
+    value.setUTCHours(9, 0, 0, 0);
+  }
+  return ghanaDateTimeValue(value);
+}
+function scheduledReminderText(reminder) {
+  if (reminder.status !== "queued" || !reminder.scheduled_for) return "";
+  const scheduled = new Date(reminder.scheduled_for);
+  if (scheduled.getTime() <= Date.now() + 60000) return "Waiting to send";
+  return `Scheduled for ${scheduled.toLocaleString("en-GH", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "Africa/Accra",
+  })}`;
+}
 modal.addEventListener("click", (e) => {
   if (e.target === modal) modal.close();
 });
@@ -435,7 +460,7 @@ async function renderPage() {
         "Prepare and send reminders around repayment dates.",
         '<button class="btn" id="preview-reminders">Prepare today’s previews</button>',
       ) +
-      `<p class="small subtle page-note">Messages are prepared only for customers who have granted SMS permission.</p><section class="panel">${rows.length ? rows.map((r) => `<article class="record-card"><div class="record-meta"><span>${fmtdate(r.created_at)}</span>${badge(r.status)}</div><p>${esc(r.body)}</p><span class="small subtle">${r.status === "stale" ? "Customer details changed. Prepare a new preview." : config.sms_mode === "arkesel_live" ? "Delivery updates appear here." : "Ready to review"}</span>${r.status === "preview" ? `<div class="section-gap"><button class="btn secondary tiny" data-queue-reminder="${r.id}">${config.sms_mode === "arkesel_live" ? "Send SMS" : "Save reminder"}</button></div>` : r.status === "cancelled" ? '<div class="section-gap"><button class="btn secondary tiny" data-prepare-again>Prepare again</button></div>' : ""}${smsAttemptSummary(r.attempts, r.status)}<div class="section-gap"><button class="text-btn" data-remove-reminder="${r.id}">Remove reminder</button></div></article>`).join("") : '<div class="empty"><h3>No reminders prepared yet</h3><p>Prepare today’s reminders to see eligible messages.</p></div>'}</section>`;
+      `<p class="small subtle page-note">Messages are prepared only for customers who have granted SMS permission.</p><section class="panel">${rows.length ? rows.map((r) => `<article class="record-card"><div class="record-meta"><span>${fmtdate(r.created_at)}</span>${badge(r.status)}</div><p>${esc(r.body)}</p><span class="small subtle">${scheduledReminderText(r) || (r.status === "stale" ? "Customer details changed. Prepare a new preview." : config.sms_mode === "arkesel_live" ? "Delivery updates appear here." : "Ready to review")}</span>${r.status === "preview" ? `<div class="button-row section-gap"><button class="btn secondary tiny" data-queue-reminder="${r.id}">${config.sms_mode === "arkesel_live" ? "Send now" : "Save reminder"}</button>${config.sms_mode === "arkesel_live" ? `<button class="btn secondary tiny" data-schedule-reminder="${r.id}">Schedule SMS</button>` : ""}</div>` : r.status === "cancelled" ? '<div class="section-gap"><button class="btn secondary tiny" data-prepare-again>Prepare again</button></div>' : ""}${smsAttemptSummary(r.attempts, r.status)}<div class="section-gap"><button class="text-btn" data-remove-reminder="${r.id}">Remove reminder</button></div></article>`).join("") : '<div class="empty"><h3>No reminders prepared yet</h3><p>Prepare today’s reminders to see eligible messages.</p></div>'}</section>`;
     $$("[data-queue-reminder]").forEach(
       (b) =>
         (b.onclick = async () => {
@@ -449,7 +474,7 @@ async function renderPage() {
             await renderPage();
             toast(
               config.sms_mode === "arkesel_live"
-                ? "Queued for SMS delivery during reminder hours."
+                ? "SMS queued to send now."
                 : config.sms_mode === "arkesel_sandbox"
                   ? "Reminder saved for review."
                   : "Reminder saved. No SMS was sent.",
@@ -458,6 +483,28 @@ async function renderPage() {
             toast(e.message);
             b.disabled = false;
           }
+        }),
+    );
+    $$('[data-schedule-reminder]').forEach(
+      (button) =>
+        (button.onclick = () => {
+          const minimum = ghanaDateTimeValue(new Date(Date.now() + 60000));
+          openModal(
+            'Schedule SMS',
+            `<p class="subtle small">Choose when this reminder should be sent. Times are shown in Ghana time.</p><form id="schedule-reminder-form"><div class="field section-gap"><label for="reminder-send-at">Send date and time</label><input id="reminder-send-at" name="send_at" type="datetime-local" required min="${minimum}" value="${defaultReminderTime()}"><small>Choose a time within the next 30 days and within the allowed delivery hours.</small></div><div class="form-error" role="alert"></div><button class="btn" type="submit">Schedule reminder</button></form>`,
+          );
+          bindForm('#schedule-reminder-form', async (data) => {
+            const sendAt = new Date(`${data.send_at}:00Z`);
+            if (Number.isNaN(sendAt.getTime())) throw Error('Choose a valid date and time.');
+            const result = await api(
+              '/reminders/' + button.dataset.scheduleReminder + '/queue',
+              'POST',
+              { send_at: sendAt.toISOString() },
+            );
+            modal.close();
+            await renderPage();
+            toast(`SMS scheduled for ${new Date(result.scheduled_for).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Accra' })}.`);
+          });
         }),
     );
     $$('[data-prepare-again]').forEach(

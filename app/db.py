@@ -78,6 +78,7 @@ outbox = Table('outbox', meta,
     Column('debt_id', ForeignKey('debts.id'), nullable=False),
     Column('day_key', String, nullable=False), Column('body', Text, nullable=False),
     Column('status', String, nullable=False), Column('created_at', String, nullable=False),
+    Column('scheduled_for', String),
     Column('archived_at', String),
     UniqueConstraint('debt_id', 'day_key'))
 audit = Table('audit', meta,
@@ -294,6 +295,9 @@ def make_engine(url):
         if 'archived_at' not in existing['outbox']:
             suffix='' if engine.dialect.name=='sqlite' else ' IF NOT EXISTS'
             conn.exec_driver_sql(f'ALTER TABLE outbox ADD COLUMN{suffix} archived_at VARCHAR')
+        if 'scheduled_for' not in existing['outbox']:
+            suffix='' if engine.dialect.name=='sqlite' else ' IF NOT EXISTS'
+            conn.exec_driver_sql(f'ALTER TABLE outbox ADD COLUMN{suffix} scheduled_for VARCHAR')
         expiry=new_link_expiry()
         conn.execute(debts.update().where(debts.c.public_token_expires_at.is_(None))
             .values(public_token_expires_at=expiry))

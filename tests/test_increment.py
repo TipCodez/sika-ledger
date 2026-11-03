@@ -110,6 +110,27 @@ def test_reminder_queue_dry_run_and_same_day_deduplication(client,monkeypatch):
     assert client.post('/api/reminders/preview').json()['created']==0
     assert asyncio.run(process_sms(client.app))['processed']==0
 
+def test_reminder_can_be_scheduled_and_waits_until_due(client):
+    _,preview=current_preview(client)
+    target=(datetime.now(timezone.utc)+timedelta(days=1)).replace(hour=10,minute=0,second=0,microsecond=0)
+    scheduled=target.isoformat()
+    response=client.post('/api/reminders/'+preview['id']+'/queue',json={'send_at':scheduled})
+    assert response.status_code==200
+    assert response.json()['scheduled_for']==scheduled
+    assert asyncio.run(process_sms(client.app))['processed']==0
+    row=client.get('/api/reminders').json()[0]
+    assert row['status']=='queued' and row['scheduled_for']==scheduled
+    with write(client.app.state.engine) as conn:
+        conn.execute(outbox.update().where(outbox.c.id==preview['id']).values(scheduled_for=future(-1)))
+    assert asyncio.run(process_sms(client.app))['processed']==1
+
+def test_reminder_schedule_rejects_invalid_times(client):
+    _,preview=current_preview(client)
+    url='/api/reminders/'+preview['id']+'/queue'
+    assert client.post(url,json={'send_at':future(-60)}).status_code==422
+    assert client.post(url,json={'send_at':future(31*24*60*60)}).status_code==422
+    assert client.get('/api/reminders').json()[0]['status']=='preview'
+
 def test_manual_reminder_can_be_prepared_outside_automatic_schedule(client):
     due=(today()+timedelta(days=10)).isoformat()
     d=client.post('/api/debts',json={'name':'Manual Reminder Customer','phone':'0248881111',

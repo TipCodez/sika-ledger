@@ -86,6 +86,9 @@ class DisputeIn(Strict):
 class Reason(Strict):
     reason: str = Field(min_length=5,max_length=500)
 
+class ReminderQueueIn(Strict):
+    send_at: str | None = Field(default=None,max_length=40)
+
 class Pause(Strict):
     paused: bool
 
@@ -638,6 +641,10 @@ def create_app(database_url=None, overrides=None):
             eligible=days in (-1,0) or (days>0 and days%3==0)
             if (not eligible or d['balance_minor']==0 or d['paused'] or d['disputed']
                 or d['do_not_contact'] or d['plan_review_required'] or link_expired(d['link_expires_at'])):continue
+            active=conn.scalar(select(func.count()).select_from(outbox).where(
+                outbox.c.debt_id==d['id'],outbox.c.archived_at.is_(None),
+                outbox.c.status.in_(['queued','sending'])))
+            if active:continue
             day=current_day.isoformat()
             existing=conn.execute(select(outbox).where(outbox.c.debt_id==d['id'],outbox.c.day_key==day)).mappings().first()
             if existing and existing['archived_at']:continue
@@ -668,6 +675,10 @@ def create_app(database_url=None, overrides=None):
             if link_expired(d['link_expires_at']):raise HTTPException(409,'Renew the private payment link before sending a reminder.')
             if settings['sms_mode']!='dry_run' and not d['sms_consent']:
                 raise HTTPException(409,'Record SMS permission for this customer number first.')
+            active=conn.execute(select(outbox.c.id).where(
+                outbox.c.debt_id==did,outbox.c.archived_at.is_(None),
+                outbox.c.status.in_(['queued','sending'])).limit(1)).first()
+            if active:raise HTTPException(409,'This debt already has a reminder waiting to be sent.')
             day=today().isoformat()
             existing=conn.execute(select(outbox).where(
                 outbox.c.debt_id==did,outbox.c.day_key==day).with_for_update()).mappings().first()
@@ -737,7 +748,7 @@ def create_app(database_url=None, overrides=None):
         return {'queued':True,'note':'Status lookup only; no SMS will be resent.'}
 
     @app.post('/api/reminders/{rid}/queue')
-    def queue_reminder(rid:str,m=Depends(current)):
+    def queue_reminder(rid:str,data:ReminderQueueIn|None=None,m=Depends(current)):
         with write(engine) as conn:
             row=conn.execute(select(outbox).where(outbox.c.id==rid,
                 outbox.c.merchant_id==m['id'],outbox.c.archived_at.is_(None)).with_for_update()).mappings().first()
@@ -751,9 +762,26 @@ def create_app(database_url=None, overrides=None):
                 raise HTTPException(409,'This reminder is no longer eligible. Refresh your previews.')
             if settings['sms_mode'] in ('arkesel_sandbox','arkesel_live') and not settings['arkesel_key']:
                 raise HTTPException(503,'SMS sending is not available. Ask the account owner to check the SMS service.')
-            conn.execute(outbox.update().where(outbox.c.id==rid).values(status='queued'))
-            log(conn,m['id'],'sms.queued',rid,settings['sms_mode'])
-        return {'queued':True,'mode':settings['sms_mode'],'real_messages_sent':0}
+            scheduled_for=now()
+            if data and data.send_at:
+                try:
+                    parsed=datetime.fromisoformat(data.send_at.replace('Z','+00:00'))
+                    if parsed.tzinfo is None:raise ValueError
+                    parsed=parsed.astimezone(timezone.utc)
+                except ValueError:
+                    raise HTTPException(422,'Choose a valid date and time.')
+                current=datetime.now(timezone.utc)
+                if parsed <= current+timedelta(seconds=30):
+                    raise HTTPException(422,'Choose a time at least one minute from now, or send now.')
+                if parsed > current+timedelta(days=30):
+                    raise HTTPException(422,'Choose a time within the next 30 days.')
+                if not settings['reminder_start'] <= parsed.hour < settings['reminder_end']:
+                    raise HTTPException(422,f"Choose a time between {settings['reminder_start']:02d}:00 and {settings['reminder_end']:02d}:00.")
+                scheduled_for=parsed.isoformat()
+            conn.execute(outbox.update().where(outbox.c.id==rid).values(
+                status='queued',scheduled_for=scheduled_for))
+            log(conn,m['id'],'sms.scheduled' if data and data.send_at else 'sms.queued',rid,scheduled_for)
+        return {'queued':True,'scheduled_for':scheduled_for,'mode':settings['sms_mode'],'real_messages_sent':0}
 
     @app.delete('/api/reminders/{rid}')
     def archive_reminder(rid:str,m=Depends(current)):
