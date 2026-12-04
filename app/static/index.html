@@ -3,11 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#165944" />
+    <meta name="color-scheme" content="light" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Sika Ledger" />
     <meta
       name="description"
       content="A simple debt book for Ghanaian businesses. Record credit sales, track repayments and prepare friendly reminders."
     />
     <title>Sika Ledger  Your debt book, in order</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/static/icons/icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="/static/styles.css" />
     <script src="/static/app.js" defer></script>
   </head>
@@ -15,5 +24,25 @@
     <div id="app"><div class="loading">Opening your debt book…</div></div>
     <dialog id="modal"><div id="modal-content"></div></dialog>
     <div id="toast" role="status" aria-live="polite"></div>
+    <aside id="pwa-alert" class="pwa-alert" aria-live="polite" hidden>
+      <div class="pwa-alert-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v12m0 0 4-4m-4 4-4-4" />
+          <path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" />
+        </svg>
+      </div>
+      <div class="pwa-alert-copy">
+        <strong id="pwa-alert-title"></strong>
+        <span id="pwa-alert-text"></span>
+      </div>
+      <div class="pwa-alert-actions">
+        <button class="btn tiny" id="pwa-alert-action" type="button"></button>
+        <button class="pwa-alert-close" id="pwa-alert-close" type="button" aria-label="Dismiss message">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+    </aside>
   </body>
 </html>

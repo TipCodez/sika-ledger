@@ -194,7 +194,8 @@ def create_app(database_url=None, overrides=None):
         response.headers['Referrer-Policy']='no-referrer'
         response.headers['X-Frame-Options']='DENY'
         response.headers['Cache-Control']='no-store'
-        response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=(), usb=(), bluetooth=()'
+        response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         return response
 
     @app.exception_handler(IntegrityError)
@@ -632,7 +633,7 @@ def create_app(database_url=None, overrides=None):
             log(conn,m['id'],'webhook.retry_requested',jid,data.reason)
         return {'queued':True}
 
-    def make_previews(conn,merchant):
+    def make_previews(conn,merchant,prepared_by='automatic'):
         current_day=today()
         made=0
         # Preview only. A production sender must recheck balance/opt-out just before dispatch.
@@ -652,15 +653,17 @@ def create_app(database_url=None, overrides=None):
             business=conn.scalar(select(merchants.c.name).where(merchants.c.id==merchant))
             from .jobs import reminder_body
             body=reminder_body(settings,business,d)
-            if existing:conn.execute(outbox.update().where(outbox.c.id==existing['id']).values(body=body,status='preview',created_at=now()))
-            else:conn.execute(outbox.insert().values(id=uid(),merchant_id=merchant,debt_id=d['id'],day_key=day,body=body,status='preview',created_at=now()))
+            if existing:conn.execute(outbox.update().where(outbox.c.id==existing['id']).values(
+                body=body,status='preview',created_at=now(),prepared_by=prepared_by))
+            else:conn.execute(outbox.insert().values(id=uid(),merchant_id=merchant,debt_id=d['id'],
+                day_key=day,body=body,status='preview',created_at=now(),prepared_by=prepared_by))
             made+=1
         return made
     app.state.make_previews=make_previews
 
     @app.post('/api/reminders/preview')
     def previews(m=Depends(current)):
-        with write(engine) as conn:count=make_previews(conn,m['id'])
+        with write(engine) as conn:count=make_previews(conn,m['id'],'manual')
         return {'created':count,'mode':'dry_run','sent':0}
 
     @app.post('/api/debts/{did}/reminders/preview')
@@ -693,11 +696,11 @@ def create_app(database_url=None, overrides=None):
             if existing:
                 rid=existing['id']
                 conn.execute(outbox.update().where(outbox.c.id==rid).values(
-                    body=body,status='preview',created_at=now(),archived_at=None))
+                    body=body,status='preview',created_at=now(),archived_at=None,prepared_by='manual'))
             else:
                 rid=uid()
                 conn.execute(outbox.insert().values(id=rid,merchant_id=m['id'],debt_id=did,
-                    day_key=day,body=body,status='preview',created_at=now()))
+                    day_key=day,body=body,status='preview',created_at=now(),prepared_by='manual'))
             log(conn,m['id'],'sms.manual_preview',rid,did)
         return {'created':True,'duplicate':False,'reminder_id':rid}
 
@@ -753,12 +756,14 @@ def create_app(database_url=None, overrides=None):
             row=conn.execute(select(outbox).where(outbox.c.id==rid,
                 outbox.c.merchant_id==m['id'],outbox.c.archived_at.is_(None)).with_for_update()).mappings().first()
             if not row:raise HTTPException(404,'Reminder not found.')
-            if row['status']=='queued':return {'queued':True,'duplicate':True}
-            if row['status']!='preview':raise HTTPException(409,'Only a fresh preview can be queued. Unknown outcomes cannot be automatically resent.')
+            if row['status']=='queued' and not (data and data.send_at):
+                return {'queued':True,'duplicate':True,'scheduled_for':row['scheduled_for']}
+            if row['status'] not in ('preview','queued'):
+                raise HTTPException(409,'This reminder is no longer ready to schedule. Close this window and check its latest status.')
             d=debt_view(conn,owned_debt(conn,m['id'],row['debt_id'],True))
             if settings['sms_mode']!='dry_run' and not d['sms_consent']:raise HTTPException(409,'Record verified customer SMS permission in the customer profile first.')
             from .jobs import eligible
-            if row['day_key']!=today().isoformat() or not eligible(d):
+            if (row['status']=='preview' and row['day_key']!=today().isoformat()) or not eligible(d):
                 raise HTTPException(409,'This reminder is no longer eligible. Refresh your previews.')
             if settings['sms_mode'] in ('arkesel_sandbox','arkesel_live') and not settings['arkesel_key']:
                 raise HTTPException(503,'SMS sending is not available. Ask the account owner to check the SMS service.')
@@ -1084,6 +1089,13 @@ def create_app(database_url=None, overrides=None):
     from .pdf_documents import register_documents
     register_documents(app,engine,current)
     app.mount('/static',StaticFiles(directory=STATIC),name='static')
+    @app.get('/manifest.webmanifest',include_in_schema=False)
+    def web_manifest():return FileResponse(STATIC/'manifest.webmanifest',media_type='application/manifest+json')
+    @app.get('/service-worker.js',include_in_schema=False)
+    def service_worker():return FileResponse(STATIC/'service-worker.js',media_type='text/javascript',headers={
+        'Service-Worker-Allowed':'/','Cache-Control':'no-cache, no-store, must-revalidate'})
+    @app.get('/offline',include_in_schema=False)
+    def offline_page():return FileResponse(STATIC/'offline.html')
     @app.get('/')
     def index():return FileResponse(STATIC/'index.html')
     @app.get('/pay/{token}')

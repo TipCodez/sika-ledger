@@ -2,7 +2,12 @@
 const $ = (s, r = document) => r.querySelector(s);
 const app = $("#app"),
   modal = $("#modal"),
-  mc = $("#modal-content");
+  mc = $("#modal-content"),
+  pwaAlert = $("#pwa-alert"),
+  pwaAlertTitle = $("#pwa-alert-title"),
+  pwaAlertText = $("#pwa-alert-text"),
+  pwaAlertAction = $("#pwa-alert-action"),
+  pwaAlertClose = $("#pwa-alert-close");
 let user = null,
   config = {},
   records = [],
@@ -112,12 +117,180 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove("visible"), 4200);
 }
-async function api(path, method = "GET", body) {
-  const r = await fetch("/api" + path, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
+const pwaState = {
+  installPrompt: null,
+  updateWorker: null,
+  refreshing: false,
+  iosHelp: false,
+  noticeKind: null,
+};
+function pwaDismissed(kind, days) {
+  try {
+    const saved = Number(localStorage.getItem(`sika-pwa-${kind}-dismissed`) || 0);
+    return Date.now() - saved < days * 86400000;
+  } catch {
+    return false;
+  }
+}
+function dismissPwaNotice() {
+  if (pwaState.noticeKind) {
+    try {
+      localStorage.setItem(
+        `sika-pwa-${pwaState.noticeKind}-dismissed`,
+        String(Date.now()),
+      );
+    } catch {
+      // Installation guidance remains optional if storage is unavailable.
+    }
+  }
+  pwaAlert.hidden = true;
+}
+function showPwaNotice({ kind, title, text, action, persistent = false }) {
+  pwaState.noticeKind = kind;
+  pwaAlert.className = `pwa-alert ${kind}`;
+  pwaAlertTitle.textContent = title;
+  pwaAlertText.textContent = text;
+  pwaAlertAction.textContent = action?.label || "";
+  pwaAlertAction.hidden = !action;
+  pwaAlertAction.onclick = action?.run || null;
+  pwaAlertClose.hidden = persistent;
+  pwaAlert.hidden = false;
+}
+function renderPwaNotice() {
+  if (!navigator.onLine) {
+    showPwaNotice({
+      kind: "offline",
+      title: "You are offline",
+      text: "Reconnect before viewing or changing business records.",
+      action: { label: "Try again", run: () => location.reload() },
+      persistent: true,
+    });
+    return;
+  }
+  if (pwaState.updateWorker) {
+    showPwaNotice({
+      kind: "update",
+      title: "Update ready",
+      text: "Refresh to use the latest version of Sika Ledger.",
+      action: {
+        label: "Refresh",
+        run: () => {
+          pwaState.refreshing = true;
+          pwaState.updateWorker.postMessage({ type: "SKIP_WAITING" });
+        },
+      },
+    });
+    return;
+  }
+  const canOfferInstall =
+    location.pathname === "/" &&
+    !(typeof matchMedia === "function" &&
+      matchMedia("(display-mode: standalone)").matches) &&
+    !window.navigator.standalone;
+  if (
+    canOfferInstall &&
+    pwaState.installPrompt &&
+    !pwaDismissed("install", 14)
+  ) {
+    showPwaNotice({
+      kind: "install",
+      title: "Install Sika Ledger",
+      text: "Add the app to this device for quick, full-screen access.",
+      action: {
+        label: "Install",
+        run: async () => {
+          const prompt = pwaState.installPrompt;
+          pwaState.installPrompt = null;
+          await prompt.prompt();
+          await prompt.userChoice;
+          pwaAlert.hidden = true;
+        },
+      },
+    });
+    return;
+  }
+  if (canOfferInstall && pwaState.iosHelp && !pwaDismissed("ios", 30)) {
+    showPwaNotice({
+      kind: "ios",
+      title: "Install Sika Ledger",
+      text: "In Safari, tap Share, then choose Add to Home Screen.",
+      action: { label: "Got it", run: dismissPwaNotice },
+    });
+    return;
+  }
+  pwaAlert.hidden = true;
+}
+function setupPwa() {
+  if (
+    !pwaAlert ||
+    !pwaAlertTitle ||
+    !pwaAlertText ||
+    !pwaAlertAction ||
+    !pwaAlertClose
+  )
+    return;
+  pwaAlertClose.onclick = dismissPwaNotice;
+  addEventListener("online", renderPwaNotice);
+  addEventListener("offline", renderPwaNotice);
+  addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    pwaState.installPrompt = event;
+    renderPwaNotice();
   });
+  addEventListener("appinstalled", () => {
+    pwaState.installPrompt = null;
+    pwaAlert.hidden = true;
+    toast("Sika Ledger installed.");
+  });
+  const isIosSafari =
+    /iphone|ipad|ipod/i.test(navigator.userAgent) &&
+    /safari/i.test(navigator.userAgent) &&
+    !/crios|fxios|edgios/i.test(navigator.userAgent);
+  if (isIosSafari) {
+    pwaState.iosHelp = true;
+    setTimeout(renderPwaNotice, 1200);
+  }
+  if (!("serviceWorker" in navigator) || !isSecureContext) {
+    renderPwaNotice();
+    return;
+  }
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (pwaState.refreshing) location.reload();
+  });
+  navigator.serviceWorker
+    .register("/service-worker.js", { scope: "/" })
+    .then((registration) => {
+      if (registration.waiting) {
+        pwaState.updateWorker = registration.waiting;
+        renderPwaNotice();
+      }
+      registration.addEventListener("updatefound", () => {
+        const worker = registration.installing;
+        if (!worker) return;
+        worker.addEventListener("statechange", () => {
+          if (worker.state === "installed" && navigator.serviceWorker.controller) {
+            pwaState.updateWorker = worker;
+            renderPwaNotice();
+          }
+        });
+      });
+    })
+    .catch(() => {
+      // The web app remains usable if installation support is unavailable.
+    });
+  renderPwaNotice();
+}
+async function api(path, method = "GET", body) {
+  let r;
+  try {
+    r = await fetch("/api" + path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw Error("You are offline. Reconnect and try again.");
+  }
   const t = await r.text();
   let d;
   try {
@@ -1572,4 +1745,5 @@ async function boot() {
     app.innerHTML = `<div class="public-wrap">${brand()}<div class="public-card"><h2>Unable to open this page</h2><p class="subtle section-gap">${esc(e.message)}</p><a class="btn secondary section-gap" href="/">Go to workspace</a></div></div>`;
   }
 }
+setupPwa();
 boot();

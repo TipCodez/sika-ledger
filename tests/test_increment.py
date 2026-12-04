@@ -124,6 +124,24 @@ def test_reminder_can_be_scheduled_and_waits_until_due(client):
         conn.execute(outbox.update().where(outbox.c.id==preview['id']).values(scheduled_for=future(-1)))
     assert asyncio.run(process_sms(client.app))['processed']==1
 
+def test_waiting_reminder_can_be_rescheduled(client):
+    _,preview=current_preview(client)
+    first=(datetime.now(timezone.utc)+timedelta(days=1)).replace(hour=10,minute=0,second=0,microsecond=0)
+    second=first.replace(hour=11)
+    url='/api/reminders/'+preview['id']+'/queue'
+    assert client.post(url,json={'send_at':first.isoformat()}).status_code==200
+    result=client.post(url,json={'send_at':second.isoformat()})
+    assert result.status_code==200
+    assert result.json()['scheduled_for']==second.isoformat()
+    assert client.get('/api/reminders').json()[0]['scheduled_for']==second.isoformat()
+
+def test_manual_preview_is_not_claimed_by_automatic_reminders(client):
+    _,preview=current_preview(client)
+    client.app.state.settings['automatic_reminders']=True
+    asyncio.run(run_once(client.app))
+    row=next(r for r in client.get('/api/reminders').json() if r['id']==preview['id'])
+    assert row['status']=='preview' and row['prepared_by']=='manual'
+
 def test_reminder_schedule_rejects_invalid_times(client):
     _,preview=current_preview(client)
     url='/api/reminders/'+preview['id']+'/queue'

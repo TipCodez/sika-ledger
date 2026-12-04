@@ -196,7 +196,8 @@ async def run_once(app):
                 created+=app.state.make_previews(conn,mid)
             if app.state.settings['automatic_reminders']:
                 conn.execute(outbox.update().where(outbox.c.status=='preview',
-                    outbox.c.day_key==today().isoformat(),outbox.c.archived_at.is_(None))
+                    outbox.c.day_key==today().isoformat(),outbox.c.archived_at.is_(None),
+                    outbox.c.prepared_by=='automatic')
                     .values(status='queued',scheduled_for=now()))
     # Isolate the bounded network submission/transaction from FastAPI's event
     # loop; synchronous DB lock waits elsewhere must not stall the HTTP client.

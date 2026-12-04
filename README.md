@@ -50,6 +50,27 @@ allows React **or a mobile-first web app**; this prototype uses the latter so
 the complete local application starts with one Python server. The JSON API is
 independent of the UI and can support a React client later.
 
+## Install as a mobile app
+
+The deployed HTTPS site is an installable Progressive Web App. On supported
+Android browsers, open Sika Ledger and choose **Install** when the in-app prompt
+appears. On iPhone or iPad, open the site in Safari, tap **Share**, then choose
+**Add to Home Screen**. Local development also supports installation from
+`http://127.0.0.1` because browsers treat loopback addresses as secure contexts.
+
+The installed app uses the same FastAPI server and session security as the web
+version. Its service worker caches only public application-shell files: CSS,
+JavaScript, icons and a generic offline page. It does not cache API responses,
+authenticated HTML, payment links, contribution links, customer details,
+balances or reminder data. Sika Ledger intentionally requires a connection to
+view or change business records and shows a clear offline message otherwise.
+
+When a new service worker is available, the app displays an **Update ready**
+notice. Refresh through that notice to activate the new shell. Change the
+`SHELL_CACHE` version in `app/static/service-worker.js` whenever a cached shell
+file changes. Do not add `/api`, `/pay`, `/contribute` or authenticated pages to
+`SHELL_ASSETS`.
+
 ## Five-minute demonstration
 
 1. Create a business account and click **Load fictional sample data** on the
